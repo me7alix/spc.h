@@ -159,12 +159,12 @@ SPC_Parser *pnum() {
 	return p;
 }
 
-void *map_bin_op(void *data) {
+SPC_Result map_bin_op(void *data) {
 	switch ((char)data) {
-		case '+': return bin_expr(AST_OP_ADD);
-		case '-': return bin_expr(AST_OP_SUB);
-		case '*': return bin_expr(AST_OP_MUL);
-		case '/': return bin_expr(AST_OP_DIV);
+		case '+': return spc_ok(bin_expr(AST_OP_ADD), free);
+		case '-': return spc_ok(bin_expr(AST_OP_SUB), free);
+		case '*': return spc_ok(bin_expr(AST_OP_MUL), free);
+		case '/': return spc_ok(bin_expr(AST_OP_DIV), free);
 	}
 }
 
@@ -196,10 +196,10 @@ SPC_Parser *pch(char ch) {
 	return p;
 }
 
-void *bin_expr_fold(int n, void **args) {
+SPC_Result fold_bin_expr(int n, void **args) {
 	((AST*)args[1])->as.bin_expr.lhs = args[0];
 	((AST*)args[1])->as.bin_expr.rhs = args[2];
-	return args[1];
+	return spc_ok(args[1], free);
 }
 
 int main(int argc, char *argv[]) {
@@ -212,21 +212,19 @@ int main(int argc, char *argv[]) {
 	sm.stack[0] = argv[1];
 
 	SPC_Input inp = {&sm, sc_mark, sc_unmark, sc_rewind};
-	SPC_Fold cbe = {bin_expr_fold, free};
-	SPC_Map mbo = {map_bin_op, free};
 
 	SPC_Parser *expr = NULL;
 	SPC_Parser *lazy_expr = spc_lazy(&expr);
 
-	SPC_Parser *add = spc_map(pch('+'), mbo);
-	SPC_Parser *sub = spc_map(pch('-'), mbo);
-	SPC_Parser *mul = spc_map(pch('*'), mbo);
-	SPC_Parser *div = spc_map(pch('/'), mbo);
+	SPC_Parser *add = spc_map(map_bin_op, pch('+'));
+	SPC_Parser *sub = spc_map(map_bin_op, pch('-'));
+	SPC_Parser *mul = spc_map(map_bin_op, pch('*'));
+	SPC_Parser *div = spc_map(map_bin_op, pch('/'));
 
 	SPC_Parser *par     = spc_between(pch('('), lazy_expr, pch(')'));
 	SPC_Parser *value   = spc_choice(2, pnum(), par);
-	SPC_Parser *product = spc_chain_left(value,   spc_choice(2, mul, div), cbe);
-	            expr    = spc_chain_left(product, spc_choice(2, add, sub), cbe);
+	SPC_Parser *product = spc_chain_left(fold_bin_expr, value,   spc_choice(2, mul, div));
+	            expr    = spc_chain_left(fold_bin_expr, product, spc_choice(2, add, sub));
 
 	SPC_Result res = expr->parse(expr, &inp);
 
