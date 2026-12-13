@@ -22,4 +22,4 @@ product ::= <value> { ('*' | '/') <value> }
 
 **relex.h** is a simple regex based lexer for spc.h that depends on POSIX `regex.h`. Use it if you don't need a sofisticated lexer.
 
-See `calc_rlx.h` for a complete calculator built on relex.h + spc.h.
+See `calc_rlx.c` for a complete calculator built on relex.h + spc.h.
