@@ -15,7 +15,7 @@ typedef void (*SPC_FreeFn)(void*);
 
 typedef struct {
 	SPC_Status status;
-	void *data;
+	void      *data;
 	SPC_FreeFn destroy;
 } SPC_Result;
 
@@ -30,14 +30,16 @@ typedef struct SPC_Parser SPC_Parser;
 typedef SPC_Result (*SPC_ParseFn)(SPC_Parser*, SPC_Input*);
 typedef SPC_Result (*SPC_FoldFn)(int n, void**);
 typedef SPC_Result (*SPC_MapFn)(void*);
-
+typedef SPC_Result (*SPC_MapErrFn)(SPC_Result);
 
 struct SPC_Parser {
 	SPC_ParseFn parse;
-	void *ctx;
+	void       *ctx;
+	SPC_FreeFn  destroy;
 };
 
 SPC_Parser *spc_map(SPC_MapFn transform, SPC_Parser *parser);
+SPC_Parser *spc_map_err(SPC_MapErrFn transform, SPC_Parser *parser);
 SPC_Parser *spc_choice(int n, ...);
 SPC_Parser *spc_sequence(SPC_FoldFn fold, int n, ...);
 SPC_Parser *spc_keep_right(SPC_Parser *left, SPC_Parser *right);
@@ -64,6 +66,12 @@ static inline SPC_Result spc_fail(void *error, SPC_FreeFn ff) {
 
 static inline SPC_Result spc_fatal(void *error, SPC_FreeFn ff) {
 	return (SPC_Result){SPC_FATAL, error, ff};
+}
+
+static inline void spc_destroy(void *self) {
+	SPC_Parser *p = self;
+	free(p->ctx);
+	free(p);
 }
 
 #endif // SPC_H_
@@ -103,14 +111,50 @@ SPC_Parser *spc_map(SPC_MapFn transform, SPC_Parser *parser) {
 	ctx->transform = transform;
 
 	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = spc_parse_map;
 	p->ctx = ctx;
 	return p;
 }
 
 typedef struct {
+	SPC_Parser   *parser;
+	SPC_MapErrFn transform;
+} SPC_MapErrCtx;
+
+SPC_Result spc_parse_map_err(SPC_Parser *self, SPC_Input *input) {
+	SPC_MapErrCtx *ctx = self->ctx;
+
+	input->mark(input->self);
+
+	SPC_Result res = ctx->parser->parse(ctx->parser, input);
+	if (res.status == SPC_OK) {
+		input->unmark(input->self);
+		return res;
+	} else if (res.status == SPC_FAIL) {
+		input->rewind(input->self);
+	} else if (res.status == SPC_FATAL) {
+		input->unmark(input->self);
+	}
+
+	return ctx->transform(res);
+}
+
+SPC_Parser *spc_map_err(SPC_MapErrFn transform, SPC_Parser *parser) {
+	SPC_MapErrCtx *ctx = malloc(sizeof(*ctx));
+	ctx->parser = parser;
+	ctx->transform = transform;
+
+	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
+	p->parse = spc_parse_map_err;
+	p->ctx = ctx;
+	return p;
+}
+
+typedef struct {
 	SPC_Parser **items;
-	int count;
+	int          count;
 } SPC_ChoiceCtx;
 
 SPC_Result spc_parse_choice(SPC_Parser *self, SPC_Input *input) {
@@ -148,6 +192,7 @@ SPC_Parser *spc_choice(int n, ...) {
 	va_end(ap);
 
 	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = spc_parse_choice;
 	p->ctx = ctx;
 	return p;
@@ -155,8 +200,8 @@ SPC_Parser *spc_choice(int n, ...) {
 
 typedef struct {
 	SPC_Parser **items;
-	int count;
-	SPC_FoldFn fold;
+	int          count;
+	SPC_FoldFn   fold;
 } SPC_SequenceCtx;
 
 SPC_Result spc_parse_sequence(SPC_Parser *self, SPC_Input *input) {
@@ -190,7 +235,11 @@ SPC_Result spc_parse_sequence(SPC_Parser *self, SPC_Input *input) {
 
 	input->unmark(input->self);
 
-	return ctx->fold(ctx->count, items);
+	if (ctx->fold) {
+		return ctx->fold(ctx->count, items);
+	}
+
+	return spc_ok(NULL, NULL);
 }
 
 SPC_Parser *spc_sequence(SPC_FoldFn fold, int n, ...) {
@@ -206,6 +255,7 @@ SPC_Parser *spc_sequence(SPC_FoldFn fold, int n, ...) {
 	va_end(ap);
 
 	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = spc_parse_sequence;
 	p->ctx = ctx;
 	return p;
@@ -250,6 +300,7 @@ SPC_Parser *spc_keep_right(SPC_Parser *left, SPC_Parser *right) {
 	ctx->right = right;
 
 	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = parse_keep_right;
 	p->ctx = ctx;
 	return p;
@@ -294,6 +345,7 @@ SPC_Parser *spc_keep_left(SPC_Parser *left, SPC_Parser *right) {
 	ctx->right = right;
 
 	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = spc_parse_keep_left;
 	p->ctx = ctx;
 	return p;
@@ -349,6 +401,7 @@ SPC_Parser *spc_between(SPC_Parser *left, SPC_Parser *middle, SPC_Parser *right)
 	ctx->right = right;
 
 	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = spc_parse_between;
 	p->ctx = ctx;
 	return p;
@@ -365,10 +418,11 @@ SPC_Result spc_parse_lazy(SPC_Parser *self, SPC_Input *input) {
 }
 
 SPC_Parser *spc_lazy(SPC_Parser **ref) {
-	SPC_Parser *p = malloc(sizeof(*p));
 	SPC_LazyCtx *ctx = malloc(sizeof(*ctx));
 	ctx->ref = ref;
 
+	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = spc_parse_lazy;
 	p->ctx = ctx;
 	return p;
@@ -435,6 +489,7 @@ SPC_Parser *spc_chain_left(SPC_FoldFn fold, SPC_Parser *operand, SPC_Parser *ope
 	ctx->fold = fold;
 
 	SPC_Parser *p = malloc(sizeof(*p));
+	p->destroy = spc_destroy;
 	p->parse = spc_parse_chain_left;
 	p->ctx = ctx;
 	return p;
